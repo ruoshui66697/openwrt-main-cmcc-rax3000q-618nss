@@ -11,9 +11,11 @@
 #
 # Fix all three here, at the end of uci-defaults (the 99- prefix), so a
 # kept-config upgrade ends up in the same state as a clean factory flash.
+# It also seeds the WiFi macaddr_base options from the board MAC in 0:art.
 # This script is removed by /etc/init.d/boot after it succeeds, and comes
 # back with every new image, so it runs again on the next upgrade.
 . /lib/functions.sh
+. /lib/functions/system.sh
 
 # ---------------------------------------------------------------- wireless
 cfg=/etc/config/wireless
@@ -44,6 +46,46 @@ if [ "$restored" = 1 ]; then
     uci -q delete wireless.radio0.disabled
     uci -q delete wireless.radio1.disabled
     uci commit wireless
+fi
+
+# ------------------------------------------------------------- wifi MAC base
+# The DTS reads the board MAC from 0:art at offset 0x6 (LAN; gmac1) and
+# offset 0x0 (WAN; DSA wan port), but ath11k's caldata is extracted raw on
+# this board, so the radios otherwise keep the generic 00:03:7f:12:34:56
+# addresses from the cal blob.  Seed each radio's macaddr_base from the
+# ART LAN MAC on a fresh/reset config, matching the wired numbering:
+# radio0 = base + 2, radio1 = base + 3.  Existing settings are preserved
+# (kept-config upgrades, user edits).  Some CMCC units ship with 0:art
+# 0x0..0xFFF erased; there is nothing to read then and the WiFi MACs must
+# stay as configured by the user (see README: writing the MAC into 0:art).
+factory_mac=$(macaddr_canonicalize "$(mtd_get_mac_binary 0:art 0x6 2>/dev/null)")
+if [ -n "$factory_mac" ]; then
+    case "$factory_mac" in
+        ff:ff:ff:ff:ff:ff|00:00:00:00:00:00)
+            factory_mac=""
+            ;;
+        *)
+            # reject multicast/broadcast (odd first octet)
+            case "${factory_mac%%:*}" in
+                *[13579bdf]) factory_mac="" ;;
+            esac
+            ;;
+    esac
+fi
+
+if [ -n "$factory_mac" ]; then
+    wifi_mac_dirty=0
+    for idx in 0 1; do
+        sec="radio$idx"
+        uci -q get "wireless.$sec" >/dev/null 2>&1 || continue
+        [ -z "$(uci -q get "wireless.$sec.macaddr_base")" ] || continue
+        [ -z "$(uci -q get "wireless.$sec.macaddr")" ] || continue
+        base=$(macaddr_add "$factory_mac" $((idx + 2)))
+        uci -q set "wireless.$sec.macaddr_base=$base" || continue
+        wifi_mac_dirty=1
+        logger -t rax3000q-firstboot "seeded wireless.$sec.macaddr_base=$base from 0:art"
+    done
+    [ "$wifi_mac_dirty" = 0 ] || uci -q commit wireless
 fi
 
 # ---------------------------------------------------------------- apk mirror

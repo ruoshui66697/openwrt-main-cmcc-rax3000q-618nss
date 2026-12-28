@@ -1,0 +1,34 @@
+From: RAX3000Q NSS project
+Subject: [PATCH] qualcommax/ipq50xx: fix sysupgrade on cmcc_rax3000q
+
+This board's rootfs and rootfs_1 are merged into one large "rootfs"
+partition to get more storage space: /proc/mtd has only mtd15 "rootfs",
+there is no rootfs_1.  platform_do_upgrade() groups cmcc,rax3000q with
+the elecom/iodata boards and calls elecom_upgrade_prepare(), whose
+smempart_next_root() requires both rootfs and rootfs_1 and therefore
+fails ("failed to get next root...").  nand_do_upgrade_failed() then
+reboots into the old firmware without writing anything.
+
+Give cmcc,rax3000q its own single-rootfs case: set CI_UBIPART="rootfs"
+and call nand_do_upgrade directly.
+
+--- a/target/linux/qualcommax/ipq50xx/base-files/lib/upgrade/platform.sh
++++ b/target/linux/qualcommax/ipq50xx/base-files/lib/upgrade/platform.sh
+@@ -429,9 +429,16 @@
+ 		CI_UBIPART="rootfs"
+ 		nand_do_upgrade "$1"
+ 		;;
++	cmcc,rax3000q)
++		# This board merges rootfs and rootfs_1 into one large "rootfs"
++		# partition (no rootfs_1 / no A/B slot).  elecom_upgrade_prepare()
++		# requires both partitions via smempart_next_root() and fails
++		# with "failed to get next root" before writing anything.
++		CI_UBIPART="rootfs"
++		nand_do_upgrade "$1"
++		;;
+ 	cmcc,mr3000d-ci|\
+ 	cmcc,pz-l8|\
+-	cmcc,rax3000q|\
+ 	elecom,wrc-x3000gs2|\
+ 	elecom,wrc-x3000gst2|\
+ 	iodata,wn-dax3000gr)

@@ -2,7 +2,7 @@
 
 [English](README.en.md) | 中文
 
-在 **OpenWrt main（主线，内核 6.18.60）** 上，为 **CMCC RAX3000Q / RAX3000-QY**
+在 **OpenWrt main（主线，内核 6.18.68）** 上，为 **CMCC RAX3000Q / RAX3000-QY**
 （IPQ5018 + QCA8337 + QCN6102，256 MB 内存，128 MB SPI-NAND）补齐三件事：
 
 1. **Dosilicon DS35Q1GA / DS35M1GA SPI-NAND 支持** —— 主线 6.18 没有这个厂商的驱动
@@ -44,11 +44,16 @@ CPU 链路：**QCA8337 port0 --SGMII--> gmac1（`eth0`）**。gmac0（内部 GE 
 
 下面六类，全部可审：
 
-### 1. `openwrt/0001-*.patch` / `0002-*.patch` / `0003-*.patch`（改基线已有的文件）
+### 1. `openwrt/0001-*.patch` / `0002-*.patch` / `0003-*.patch` / `0004-*.patch`（改基线已有的文件）
 
 0001 改 `ipq50xx.mk`、板级 DTS 和 `11-ath11k-caldata` 三个文件；0002 给
 `package/libs/libnftnl/Makefile` 加 `PKG_FIXUP:=autoreconf`（fullcone 补丁需要）；
-0003 裁掉内核里用不到的 built-in（JFFS2、BPF syscall/JIT，省约 0.6-0.8 MiB）。
+0003 裁掉内核里用不到的 built-in（JFFS2、BPF syscall/JIT，省约 0.6-0.8 MiB）；
+0004 修复 `platform.sh` 的 `cmcc,rax3000q` 升级分支 —— 本机把 `rootfs` 与
+`rootfs_1` 合并成单个大 `rootfs` 分区（`/proc/mtd` 里没有 `rootfs_1`），
+上游把它归到 `elecom_upgrade_prepare` 分支会因 `smempart_next_root` 找不到
+`rootfs_1` 而直接重启失败；补丁改成独立分支，设 `CI_UBIPART="rootfs"` 后直接
+`nand_do_upgrade`。
 
 - `target/linux/qualcommax/image/ipq50xx.mk`
   `Device/cmcc_rax3000q` 补上 `DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122
@@ -96,15 +101,16 @@ wlan 接口、`/etc/config/wireless` 是 0 字节。补丁给这块板加了两�
 开头就是它自己的 RF 表，改 0x0e–0x13 会让固件在 `phyrf_reset.c` 断言、
 WMI 永远不 ready（上一版 25.12 在真机上踩过）。
 
-`files/` 里的五个文件随镜像进入 rootfs：
+`files/` 里随镜像进入 rootfs 的主要文件：
 
 | 文件 | 作用 |
 |---|---|
 | `etc/config/wireless` | 两个射频开机即启用，SSID `RAX3000Q-2G/-5G`，开放网络，country CN，2.4G HE40 / 5G HE160；带完整的 11k / 11v / 11r 选项（11r 需加密，见下文） |
 | `etc/apk/repositories.d/distfeeds.list` | 覆盖构建时生成的源列表，指向中科大 USTC 镜像 |
-| `etc/uci-defaults/99-rax3000q-firstboot` | 从首版镜像**保留配置** sysupgrade 时，`/etc/config/wireless`（0 字节）和 `/etc/rc.local` 都在 `keep.d/base-files-essential` 里，会被旧版盖住新文件；脚本从 `/rom` 恢复无线配置、按运行时 sysfs 校正 radio path，并补回 rc.local 里的 netlink 加载行 |
+| `etc/uci-defaults/99-rax3000q-firstboot` | 从首版镜像**保留配置** sysupgrade 时，`/etc/config/wireless`（0 字节）和 `/etc/rc.local` 都在 `keep.d/base-files-essential` 里，会被旧版盖住新文件；脚本从 `/rom` 恢复无线配置、按运行时 sysfs 校正 radio path，补回 rc.local 里的 netlink 加载行；并在 `wireless.radioN` 没有 `macaddr_base`/`macaddr` 时，从 `0:art` 偏移 `0x6` 的 LAN MAC 派生 `radio0 = base+2`、`radio1 = base+3`（重置配置后自动恢复，已有配置不覆盖） |
 | `etc/rc.local` | 开机末段 `modprobe qca-nss-netlink`。这个 kmod 故意没有 `AUTOLOAD`（放 `/etc/modules.d` 会让 kmodloader 在 NSS 服务 arm 端口之前把 `qca-nss-drv` 拉起来）；不加载它 `nssinfo` 的每个 netlink mcast group 都报 `-22`，而数据面转发本身完全正常 |
 | `etc/uci-defaults/16-rax3000q-fullcone` | 打开 fullcone 总开关和所有 masq zone 的 fullcone（见 2c）；uci-defaults 每次刷机后重新执行，关掉的用户会在下次升级时恢复默认 |
+| `etc/uci-defaults/17-rax3000q-leds` | 默认把蓝色状态灯 `blue:status` 设为 `default-on`（`power`），通电/运行时可见；`green:wan` 仍由 `01_leds` 配成 WAN netdev trigger。已有 `blue:status` 的 LED 配置不会被覆盖 |
 
 ### 2c. SONiC fullcone NAT（`openwrt/tree/` 的内核与用户态补丁）
 
@@ -151,13 +157,15 @@ EIM/EIF 深度行为（长时间大流量下的端口映射稳定性）未做专
 
 ### 3. `config/cmcc_rax3000q.config`（kconfig 种子）
 
-`Device/cmcc_rax3000q` 单设备 + 256M 档位（`ATH11K_MEM_PROFILE_256M=y`、
+`Device/cmcc_rax3000q` 单设备 + 256M 档位（ath11k 在 <384 MB RAM 时自动选 256M host 档、
 `NSS_MEM_PROFILE_LOW=y`）+ `nss-tools-dwmac` + Wi-Fi offload + 12.5 固件 +
 SQM（装进镜像但默认关闭）。默认包还包含：
 
 - **LuCI**：`luci` 元包、`luci-theme-argon`（第三方，由 `setup.sh` 以本地
   `src-link` feed 提供；bootstrap 仍是默认主题，主题坏了也不会拖垮 Web UI）、`luci-app-upnp` +
-  `miniupnpd`、以及 base/firewall/package-manager/upnp 四个简体中文语言包。
+  `miniupnpd-nftables`、`luci-proto-wireguard`（带 `wireguard-tools` + `kmod-wireguard`）、
+  `luci-app-ttyd`（带 `ttyd`），以及 base/firewall/package-manager/upnp/ttyd 五个简体中文语言包
+  （WireGuard 协议页文案合并在 `luci-base` 的 zh_Hans 翻译里，由 `luci-i18n-base-zh-cn` 覆盖）。
 - **LuCI 状态卡**：`15_cpu` / `16_net` / `17_nss` 三张自制首页卡片（CPU 占用、
   各接口网速、NSS 卸载），遵循官方 include 的无状态 `load()`/`render()` 契约
   ——测量窗（CPU 1.2 s、网速/吞吐 1 s）封闭在单次 `load()` 内，刷新、解除
@@ -199,7 +207,7 @@ git clone -b c3po-tag-8021q https://github.com/kuncy7/openwrt-nss-edma.git openw
 # 复现某次 CI 构建时：cd openwrt && git checkout <该次 build-info.txt 的 base_commit>
 
 # 2) 本仓库的板级适配
-git clone https://github.com/azitak/openwrt-main-cmcc-rax3000q-nss.git rax3000q
+git clone https://github.com/sunlu/openwrt-main-cmcc-rax3000q-618nss.git rax3000q
 bash rax3000q/scripts/setup.sh ./openwrt     # 打补丁 + 装文件 + feeds + 种子 + 校验
 
 # 3) 编译
@@ -227,6 +235,11 @@ push / PR 都**不会**编译（一次完整镜像约 90 分钟，改文档不�
 
 默认编译并发布 Release（`build-YYYYMMDD_HHMMSS`）。基线默认**跟随 `c3po-tag-8021q`
 分支头**（每次构建取上游最新）；需要可复现时用 `base_ref` 固定 commit。
+
+在 fork 中首次使用 Actions 时，需要先确认仓库已启用 Actions，并把
+**Settings → Actions → General → Workflow permissions** 设为
+**Read and write permissions**（发布 Release 需要 `contents: write`；
+若只要构建产物和 artifact，可触发时把 `make_release` 设为 false）。
 
 ---
 

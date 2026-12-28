@@ -8,17 +8,19 @@
 
 | 候选 | 内核 | NSS 数据面 | 结论 |
 |---|---|---|---|
-| `openwrt/openwrt` main | 6.18.60 | **没有**：`qca-nss-dp`/`qca-ssdk` 已在 PR #22381 删除，ipq50xx 走 stmmac + DSA | 只有"能开机 + 双频"，零加速 |
+| `openwrt/openwrt` main | 6.18.68 | **没有**：`qca-nss-dp`/`qca-ssdk` 已在 PR #22381 删除，ipq50xx 走 stmmac + DSA | 只有"能开机 + 双频"，零加速 |
 | `openwrt/openwrt` v25.12.5 + mufeng05 的补丁 | 6.12 | `qca-nss-dp` + `qca-ssdk` + `0960`-`0971` | 上一版仓库的做法；与"主线"这个要求冲突，且 main 上整套补丁失效 |
-| **`kuncy7/openwrt-nss-edma` `c3po-tag-8021q`** | **6.18.60** | stmmac claim API + `qca-dwmac-nss` + `qca8337-nss`（dts）+ `qca-dsa-nss` | **采用**：它就是"OpenWrt main + NSS"，已经过 15+ 台 IPQ5018 实测 |
+| **`kuncy7/openwrt-nss-edma` `c3po-tag-8021q`** | **6.18.68** | stmmac claim API + `qca-dwmac-nss` + `qca8337-nss`（dts）+ `qca-dsa-nss` | **采用**：它就是"OpenWrt main + NSS"，已经过 15+ 台 IPQ5018 实测 |
 
 该基线的 `README.ipq50xx.md` 记录了这条路的每一个坑（arm 时序、DSA tagger、
 wifili 需要 mode 2、256 MB 板型的四个调整），本仓库逐条对照。
 
 CI 默认跟随分支头构建；最近一次完整真机验证的基线是
-`fb7e09acfea17c435338d9b631cbd33fc39c3c62`（2026-11-05，OpenWrt main 2026-10-09）。
+`fb7e09acfea17c435338d9b631cbd33fc39c3c62`（2026-11-05，OpenWrt main 2026-10-09，
+当时内核 6.18.60）。2026-12-26 已随基线前移适配到 `49e4a70650`（OpenWrt main
+2026-12-21，内核 6.18.68，见 5h），本地完整编译通过。
 需要复现某次构建时，用 workflow 的 `base_ref` 指定该次 `build-info.txt` 里的
-`base_commit`。NSS 补丁与 6.18.60 内核、mac80211/ath11k 的 backports 绑得很紧，
+`base_commit`。NSS 补丁与 6.18.x 内核、mac80211/ath11k 的 backports 绑得很紧，
 上游 rebase 后可能需要同步更新补丁（`0001` 的 DTS/image.mk 部分最需要关注）。
 
 ## 2. 与 mufeng05 项目的对应关系
@@ -59,11 +61,11 @@ hostapd 相关的取舍见 5c，USB/ext4 负号见 5e。
 | 改动 | 证据 |
 |---|---|
 | `#include "ipq5018-nss.dtsi"` | 基线 README："**Every** IPQ5018 board DTS in this branch already carries the line … without it there is no `nss@40000000` node, so `qca-nss-drv` never probes and nothing in this branch works - **quietly**" |
-| `nand-ecc-strength` 8 → **4** | 上一版在真机上验证：可启动的 `mxw.ubi` 设备树是 4；Dosilicon/GigaDevice 两颗片的片上 ECC 都是 4 bit/512 B（`NAND_ECCREQ(4, 512)`）；用 8 会让 U-Boot 写入的 UBI 数据 CRC/ECC 报错 |
+| NAND 显式写 `nand-ecc-step-size = <512>` / `nand-ecc-strength = <4>` | 上一版在真机上验证：可启动的 `mxw.ubi` 设备树是 4；Dosilicon/GigaDevice 两颗片的片上 ECC 都是 4 bit/512 B（`NAND_ECCREQ(4, 512)`）；用 8 会让 U-Boot 写入的 UBI 数据 CRC/ECC 报错。新版基线删掉了板级 ECC 属性、改为驱动按 OOB 默认（128 B OOB 会选 8），因此补丁改为显式写入 4 bit / 512 B |
 | `bootargs-append` 加 `ubi.mtd=rootfs` | 同上，可启动镜像带这个参数；原厂 U-Boot 不保证传，带上更稳 |
 | `coherent_pool` 2M → **512K** | 基线 `ipq5018-cr8806.dts` 的注释：旧的 MPD 固件加载器已从内核移除（multi-PD 改由 ath11k 处理），分段缓冲不再从 atomic DMA pool 取；2M 实际吃掉 8 MB（三个 2 MiB pool，其中一个会翻倍） |
 | `&nss_region` 16 MiB → **8 MiB** | 基线 "256 MB boards"：原厂 MP_256 固件同样只留 8 MiB；驱动把这里的大小当 `heap_ddr_size` 上报，8 MiB 足够满速 |
-| `&q6v5_wcss` / `&wifi` / `&wifi1` → `okay` | 上游把三个节点关掉的原因是 "256M RAM is too small for ath11k"，而它按 512 MB 档位编译。本仓库用 `ATH11K_MEM_PROFILE_256M` + `NSS_MEM_PROFILE_LOW`，这条路在 EX511 v2 / Cudy P5 / AX3000T v2 / RG-MA3063 上验证过（RG-MA3063 同样是 IPQ5018 + QCA8337 + QCN6122） |
+| `&q6v5_wcss` / `&wifi` / `&wifi1` → `okay` | 上游把三个节点关掉的原因是 "256M RAM is too small for ath11k"，而它按 512 MB 档位编译。本仓库用 ath11k 256M host 档（现由驱动按 RAM 大小在运行时选择）+ `NSS_MEM_PROFILE_LOW`，这条路在 EX511 v2 / Cudy P5 / AX3000T v2 / RG-MA3063 上验证过（RG-MA3063 同样是 IPQ5018 + QCA8337 + QCN6122） |
 | `ath11k-fw-memory-mode` 1 → **2** | 补丁 `903`：mode 2 进一步减少固件可创建的 VDEV/peer 数量以省内存（mode 1 = 8 VDEV / 128 peers）；基线 256 MB 板型与 wifili 组合使用 mode 2，官方 main 多数 ipq50xx 机型用 mode 1 |
 | `q6_wcss_pd1/pd2` → **`q6v5_wcss` + memory-region** | 基线把 IPQ5018 的 Q6 改成了单 rproc，PD 通过 `boot-args` 选，每个 PD 一个 `no-map` 区；上游那份 DTS 的多 PD 标签已经不存在，`dtc` 会报 `phandle_references: Reference to non-existent node or label "q6_wcss_pd1"`。改成 EX511 v2 / AX3000T v2 那套：新增 `q6_region_qcn6122_1`（0x4d200000, 13 MiB）与 `m3_dump_qcn6122_1`（0x4df00000, 1 MiB），`wifi1` 用 `memory-region`/`memory-region-names`，去掉 `bdf-addr`/`m3-dump-addr` |
 
@@ -109,7 +111,7 @@ cal blob，各 128 KiB，不做 MAC/regdomain patch（patch 会触发固件断�
 
 - 单设备（`TARGET_qualcommax_ipq50xx_DEVICE_cmcc_rax3000q=y`），不启用
   `MULTI_PROFILE`：多设备镜像会共享**一套**内存档位，而 256 MB 档位对 512 MB 板子是浪费。
-- `NSS_MEM_PROFILE_LOW` / `ATH11K_MEM_PROFILE_256M`：feed 里的 LOW 默认名单没有这块板
+- `NSS_MEM_PROFILE_LOW`（ath11k 的 256M host 档已改为按 RAM 大小运行时自动选择，不再是 build 符号）：feed 里的 LOW 默认名单没有这块板
   （`qca-nss-drv/Config.in` 只列了 Cudy P5、AX3000T v2 等），所以**显式**选。
 - `nss-tools-dwmac=y`（不是 `=m`）：它才是真正 arm 固件的服务，`=m` 只会编出包、
   镜像里没有，现象和没选一样。
@@ -128,7 +130,7 @@ CONFIG_PACKAGE_kmod-qca-dwmac-nss=y        CONFIG_PACKAGE_kmod-qca-nss-drv=y
 CONFIG_PACKAGE_kmod-qca-nss-ecm=y          CONFIG_PACKAGE_kmod-qca8337-nss=y
 CONFIG_PACKAGE_nss-tools-dwmac=y           CONFIG_PACKAGE_nss-firmware=y
 CONFIG_NSS_FIRMWARE_VERSION_12_5=y         CONFIG_NSS_DRV_WIFIOFFLOAD_ENABLE=y
-CONFIG_ATH11K_NSS_SUPPORT=y                CONFIG_ATH11K_MEM_PROFILE_256M=y
+CONFIG_ATH11K_NSS_SUPPORT=y                CONFIG_ATH11K_NSS_MEM_PROFILE_256M=y
 CONFIG_NSS_MEM_PROFILE_LOW=y               CONFIG_PACKAGE_ipq-wifi-cmcc_rax3000q=y
                                            CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122=y
 ```
@@ -185,7 +187,9 @@ URL（`CONFIG_FEED_nss=m` 修）；`nssinfo` 全组 `-22` 是 `qca-nss-netlink.k
 `ubi.mtd=rootfs` 在 cmdline 里出现两次导致的重复 attach（第一次已成功，
 第二次 `-EBUSY`，无害）；蓝/红 status LED 常灭是 DTS 设计
 （`led-failsafe=blue`、`led-upgrade=blue`、`led-boot=red`、运行中=`green:wan`），
-绿灯有 netdev trigger 且链路 up 时亮，属正常。
+绿灯有 netdev trigger 且链路 up 时亮，属正常。为了让运行状态在 WAN 未连通时
+也可见，`files/etc/uci-defaults/17-rax3000q-leds` 默认把 `blue:status` 配成
+`default-on`（power），已有 `blue:status` 配置时不覆盖。
 
 ## 5b. 第二轮改动与待确认
 
@@ -236,7 +240,7 @@ wifi-scripts `iface_roaming()` 有 `if (!ieee80211r || wpa < 2) return`，
 之前注释里"会拉 luci-app-nss / nss-tools 冲突"是错的——那个 feed 里没有
 `luci-app-nss`，且 `nss-tools` 在 ipq50xx 上是 `@BROKEN`。已加 `luci`、
 `luci-theme-argon`（jerrykuku master，有 ucode 模板、`PKG_RELEASE=20261106`，
-作为 `argon` feed）、`luci-app-upnp` + `miniupnpd`、四个 zh_Hans 语言包。
+作为 `argon` feed）、`luci-app-upnp` + `miniupnpd-nftables`（feed 已把 miniupnpd 拆成 iptables/nftables 两个变体，firewall4 用后者）、`luci-proto-wireguard` + `wireguard-tools` + `kmod-wireguard`、`luci-app-ttyd` + `ttyd`，以及 base/firewall/package-manager/upnp/ttyd 五个 zh_Hans 语言包（`luci-proto-wireguard` 的文案在 luci-base 的 zh_Hans 翻译中，由 `luci-i18n-base-zh-cn` 覆盖）。
 bootstrap 保持默认主题，argon 只作为可选项。
 
 **SONiC fullcone NAT**：`mufeng05/openwrt-sonic-fullcone`（内核 6.18 支持）。
@@ -371,6 +375,48 @@ LuCI 首页 14 张卡片里，自制三张（`15_cpu` / `16_net` / `17_nss`）�
 sed）。每次改动设备上的 Web 文件都要掀一版（当前 `.r4`），否则老浏览器会
 命中缓存的旧模块；该文件不在仓库跟踪范围内，属设备侧开关。随镜像刷入的
 `files/www` 文件不受此影响（镜像版本本身即为缓存键变更）。
+
+## 5h. 基线前移适配（2026-12-26）
+
+2026-12-21 的 OpenWrt main 合入后，新基线（`49e4a70650`，内核 6.18.68）改了三处
+与本仓库假设相关的东西，已全部适配并重新完整编译：
+
+- **板级 NAND ECC 属性被删**（`32a7931017`）：`ipq5018-rax3000q.dts` 的 NAND 节点
+  不再写 `nand-ecc-step-size` / `nand-ecc-strength`，改由 QPIC 驱动按 OOB 大小
+  取默认（`0422`/`0423`）。本仓库在 `0001` 补丁里显式写回 512 B / 4 bit，保证两颗
+  闪存与 stock U-Boot 的写入参数一致。
+- **ath11k 内存档位改为运行时选择**（`bab784e74f`）：`ATH11K_MEM_PROFILE_1G/512M/256M`
+  三个 build 符号被删除，驱动探测时按 RAM 大小选行（<384 MB → 256M）。本板 256 MB
+  自动落入 256M 档；种子里移除旧符号，校验改为 `ATH11K_NSS_MEM_PROFILE_256M=y`
+  （NSS 的 256M 资源缩减仍是 build 期选项）。
+- **caldata 上下文漂移**：新基线把 `cudy,p5` 扩成 `cudy,p5|` / `cudy,p5-ubootmod)`，
+  `0001` 的两个 `cmcc,rax3000q` 规则基于新上下文重新生成。
+- **miniupnpd 拆分**：packages feed 把 `miniupnpd` 拆成 `miniupnpd-iptables` 与
+  `miniupnpd-nftables`；本镜像是 firewall4/nftables，种子与校验项改用
+  `CONFIG_PACKAGE_miniupnpd-nftables=y`。
+- **CI**：workflow 仍为手动触发，`build-info.txt` 的 kernel 字段改为从
+  `build_dir/.../linux-*` 动态读取，不再写死 6.18.60；fork 上发布 Release 需要在
+  仓库设置里打开 Workflow 的 Read and write permissions（或触发时
+  `make_release=false`）。
+
+## 5i. 单 rootfs 分区与 sysupgrade 修复（2026-12-27）
+
+真机确认：这台 RAX3000Q 把 `rootfs` 与 `rootfs_1` 合并成了一个大的 `rootfs`
+分区（`/proc/mtd` 只有 mtd15 `rootfs`，没有 `rootfs_1`）。上游
+`target/linux/qualcommax/ipq50xx/base-files/lib/upgrade/platform.sh` 把
+`cmcc,rax3000q` 和 elecom/iodata 机型放在同一分支，调用
+`elecom_upgrade_prepare` → `smempart_next_root()` 需要同时存在 `rootfs` 和
+`rootfs_1`，于是报 “failed to get next root...” 并走
+`nand_do_upgrade_failed` 直接重启，`sysupgrade -n` 不写入任何内容。
+
+修复：新增 `openwrt/0004-cmcc-rax3000q-sysupgrade-single-rootfs.patch`，把
+`cmcc,rax3000q` 拆成独立分支：`CI_UBIPART="rootfs"` +
+`nand_do_upgrade "$1"`；`scripts/setup.sh` 增加对应校验（独立 `cmcc,rax3000q)`
+分支存在、不能再出现在 elecom 的 `cmcc,rax3000q|` 组里）。
+
+真机验证：临时在旧系统 overlay 应用该修改后 `sysupgrade -n` 成功写入并重启；
+全新配置下有线 MAC 从 `0:art` 读取、Wi-Fi `macaddr_base` 由
+`99-rax3000q-firstboot` 从 ART 自动派生为 `LAN+2`/`LAN+3`，overlay 为空。
 
 ## 6. 已知风险
 

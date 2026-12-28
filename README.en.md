@@ -2,7 +2,7 @@
 
 English | [中文](README.md)
 
-OpenWrt **main** (kernel 6.18.60) for the **CMCC RAX3000Q / RAX3000-QY**
+OpenWrt **main** (kernel 6.18.68) for the **CMCC RAX3000Q / RAX3000-QY**
 (IPQ5018 + QCA8337 + QCN6102, 256 MB RAM, 128 MB SPI-NAND), with the three
 things upstream does not give you:
 
@@ -62,7 +62,7 @@ things upstream does not give you:
 git clone -b c3po-tag-8021q https://github.com/kuncy7/openwrt-nss-edma.git openwrt
 # to reproduce a CI build: cd openwrt && git checkout <base_commit from build-info.txt>
 
-git clone https://github.com/azitak/openwrt-main-cmcc-rax3000q-nss.git rax3000q
+git clone https://github.com/sunlu/openwrt-main-cmcc-rax3000q-618nss.git rax3000q
 bash rax3000q/scripts/setup.sh ./openwrt
 cd openwrt && make -j$(nproc)
 ```
@@ -95,8 +95,10 @@ DFS CAC before the 5 GHz beacon appears; HE80 avoids that.
 **apk mirror**: this is a SNAPSHOT image. TUNA explicitly does not mirror
 snapshots (only releases), so the sources point at USTC, an OpenWrt tier-1
 mirror in China; all four indexes were checked. `luci`, `luci-theme-argon`
-(a local src-link feed), `luci-app-upnp` and four zh_Hans i18n packages are in
-the image; bootstrap stays the default theme.
+(a local src-link feed), `luci-app-upnp`, `luci-proto-wireguard` (with
+`wireguard-tools` + `kmod-wireguard`), `luci-app-ttyd` (with `ttyd`), and five
+zh_Hans i18n packages are in the image; bootstrap stays the default theme.
+WireGuard protocol translations are part of luci-base's zh_Hans catalog.
 
 **SONiC fullcone NAT**: the kernel/fw4/libnftnl/nftables/LuCI patches from
 `mufeng05/openwrt-sonic-fullcone` are built in (6.18 supported, verified to
@@ -124,6 +126,11 @@ Pushes and PRs do not trigger a build (one image costs ~90 minutes). Use
 `prepare_only` for a ~5 minute tree/config check, `make_release=false` to keep
 the images as artifacts only, and `base_ref` to pin the baseline commit.
 By default the baseline follows the head of c3po-tag-8021q on every build.
+
+On a fork, make sure Actions is enabled and set
+**Settings -> Actions -> General -> Workflow permissions** to
+**Read and write permissions** (the release step needs `contents: write`; run
+with `make_release=false` if you only want the images as artifacts).
 
 ## Checking that the offload is on
 

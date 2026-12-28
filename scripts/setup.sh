@@ -5,7 +5,8 @@
 #
 # The baseline is NOT plain openwrt/openwrt: it is
 #   kuncy7/openwrt-nss-edma, branch c3po-tag-8021q
-# which is OpenWrt main (2026-10-09) plus the NSS-on-6.18 series: the stmmac
+# which is OpenWrt main (2026-12-21, kernel 6.18.68 as of 2026-12-26) plus the
+# NSS-on-6.18 series: the stmmac
 # data-plane claim API, qca-dwmac-nss, qca8337-nss, the ath11k NSS patches and
 # the nss-tools service.  OpenWrt main dropped qca-nss-dp and qca-ssdk in July
 # 2026, so the older "NSS = nss-dp + ssdk" recipe (mufeng05's PZ-L8 project)
@@ -335,9 +336,10 @@ check 'CONFIG_NSS_DRV_WIFIOFFLOAD_ENABLE=y'
 check 'CONFIG_ATH11K_NSS_SUPPORT=y'
 check 'CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122=y'
 check 'CONFIG_PACKAGE_ipq-wifi-cmcc_rax3000q=y'
-check 'CONFIG_ATH11K_MEM_PROFILE_256M=y'
-# The PR #21 NSS profile is a separate symbol (depends on the two above);
-# without it the 256 MB build keeps the full NSS TX pools / CE5 buffers.
+# ath11k's host memory profile (1G/512M/256M) is chosen at run time from
+# the RAM size by 999-998; the old ATH11K_MEM_PROFILE_256M build symbol no
+# longer exists.  The NSS 256M profile is still a build option and is what
+# shrinks the NSS TX pools / CE5 buffers.
 check 'CONFIG_ATH11K_NSS_MEM_PROFILE_256M=y'
 check 'CONFIG_NSS_MEM_PROFILE_LOW=y'
 # tristate M comments the feed's repository line out of distfeeds.list.
@@ -354,7 +356,15 @@ check 'CONFIG_FEED_argon=m'
 check 'CONFIG_PACKAGE_luci=y'
 check 'CONFIG_PACKAGE_luci-theme-argon=y'
 check 'CONFIG_PACKAGE_luci-app-upnp=y'
+# packages feed ships miniupnpd as two flavours; firewall4 needs nftables.
+check 'CONFIG_PACKAGE_miniupnpd-nftables=y'
+check 'CONFIG_PACKAGE_luci-proto-wireguard=y'
+check 'CONFIG_PACKAGE_wireguard-tools=y'
+check 'CONFIG_PACKAGE_kmod-wireguard=y'
+check 'CONFIG_PACKAGE_luci-app-ttyd=y'
+check 'CONFIG_PACKAGE_ttyd=y'
 check 'CONFIG_PACKAGE_luci-i18n-base-zh-cn=y'
+check 'CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y'
 # wpad-mbedtls is the full variant (802.11s mesh + 802.11v); only one
 # hostapd/supplicant provider may be selected - they conflict
 check 'CONFIG_PACKAGE_wpad-mbedtls=y'
@@ -379,6 +389,7 @@ for f in \
   "$OW/files/etc/config/wireless" \
   "$OW/files/etc/uci-defaults/99-rax3000q-firstboot" \
   "$OW/files/etc/uci-defaults/16-rax3000q-fullcone" \
+  "$OW/files/etc/uci-defaults/17-rax3000q-leds" \
   "$OW/files/etc/rc.local" \
   "$OW/target/linux/generic/hack-6.18/984-add-sonic-fullcone-support.patch" \
   "$OW/target/linux/generic/hack-6.18/987-sonic-fullcone-fix-races-and-drops.patch" \
@@ -412,6 +423,13 @@ grep -q 'caldata_extract "0:art" 0x1000 0x20000' "$CAL" ||
     { say2file "  MISSING  2.4 GHz caldata offset 0x1000"; missing=1; }
 grep -q 'caldata_extract "0:art" 0x26800 0x20000' "$CAL" ||
     { say2file "  MISSING  5 GHz caldata offset 0x26800"; missing=1; }
+PLATFORM="$OW/target/linux/qualcommax/ipq50xx/base-files/lib/upgrade/platform.sh"
+grep -q '^[[:space:]]*cmcc,rax3000q)' "$PLATFORM" ||
+    { say2file "  MISSING  standalone cmcc,rax3000q sysupgrade case in platform.sh"; missing=1; }
+if grep -q 'cmcc,rax3000q|' "$PLATFORM"; then
+    say2file "  FORBIDDEN  cmcc,rax3000q still grouped with elecom/rootfs_1 in platform.sh"
+    missing=1
+fi
 grep -q 'config wifi-device' "$OW/files/etc/config/wireless" ||
     { say2file "  MISSING  radios in files/etc/config/wireless"; missing=1; }
 grep -q 'qca-nss-netlink' "$OW/files/etc/rc.local" ||
@@ -421,6 +439,11 @@ for k in ieee80211k rrm_neighbor_report bss_transition wnm_sleep_mode ieee80211r
     grep -q "option $k " "$WIFI" ||
         { say2file "  MISSING  802.11k/v/r option '$k' in wireless config"; missing=1; }
 done
+FIRSTBOOT="$OW/files/etc/uci-defaults/99-rax3000q-firstboot"
+grep -q 'mtd_get_mac_binary 0:art 0x6' "$FIRSTBOOT" ||
+    { say2file "  MISSING  ART MAC base read in 99-rax3000q-firstboot"; missing=1; }
+grep -q 'macaddr_base' "$FIRSTBOOT" ||
+    { say2file "  MISSING  WiFi macaddr_base seeding in 99-rax3000q-firstboot"; missing=1; }
 grep -q '^PKG_FIXUP:=autoreconf' "$OW/package/libs/libnftnl/Makefile" ||
     { say2file "  MISSING  PKG_FIXUP:=autoreconf in libnftnl (fullcone patch needs it)"; missing=1; }
 grep -q '^# BEGIN openwrt-sonic-fullcone' "$OW/feeds/luci/applications/luci-app-firewall/po/zh_Hans/firewall.po" ||
@@ -430,6 +453,11 @@ grep -q '^# BEGIN openwrt-sonic-fullcone' "$OW/feeds/luci/applications/luci-app-
 # 'fullcone=1"' only matches the correct unquoted write.
 grep -q 'fullcone=1"' "$OW/files/etc/uci-defaults/16-rax3000q-fullcone" ||
     { say2file "  MISSING  unquoted zone fullcone enable in 16-rax3000q-fullcone"; missing=1; }
+LEDS="$OW/files/etc/uci-defaults/17-rax3000q-leds"
+grep -q "sysfs='blue:status'" "$LEDS" ||
+    { say2file "  MISSING  blue:status power LED in 17-rax3000q-leds"; missing=1; }
+grep -q "trigger='default-on'" "$LEDS" ||
+    { say2file "  MISSING  default-on trigger in 17-rax3000q-leds"; missing=1; }
 grep -q 'return -ENOENT' "$OW/feeds/nss/nss-userspace-oss/patches/0040-nssinfo-tolerate-missing-nl-subsystems.patch" ||
     { say2file "  MISSING  nssinfo -ENOENT fix in the nss feed patch"; missing=1; }
 DIST="$OW/files/etc/apk/repositories.d/distfeeds.list"

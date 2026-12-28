@@ -1,0 +1,20 @@
+#!/bin/sh
+# Default LEDs for CMCC RAX3000Q.
+#
+# board.d/01_leds already configures green:wan as a WAN netdev trigger, but
+# nothing is lit when the WAN link is down / before the first frame, so there
+# is no visible "router is running" indicator.  The DTS blue status LED is
+# only used as led-failsafe / led-upgrade and stays off in normal operation.
+# Add a default-on power LED on blue:status so the router visibly lights up
+# after power-on.  Existing blue:status LED entries (manual LuCI config or a
+# kept-config upgrade) are left untouched.
+if ! uci -q show system | grep -q "\.sysfs='blue:status'"; then
+    uci -q set system.led_power=led
+    uci -q set system.led_power.name='power'
+    uci -q set system.led_power.sysfs='blue:status'
+    uci -q set system.led_power.trigger='default-on'
+    uci -q commit system
+    logger -t rax3000q-leds "added default power LED (blue:status, default-on)"
+fi
+
+exit 0
